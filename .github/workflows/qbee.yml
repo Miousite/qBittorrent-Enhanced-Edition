@@ -1,43 +1,52 @@
 name: qBee
 on:
-  push:
-    tags: ['qbee-5.3.1.10-lt2.1.3-r[0-9]+']
+  schedule:
+    - cron: '17 22 * * *'
+  workflow_dispatch:
+    inputs:
+      ee_tag: {description: 'EE tag or version (blank = latest stable)', type: string}
+      lt_version: {description: 'libtorrent 2.1.x', type: string, default: '2.1.3'}
 
-permissions:
-  contents: read
-  packages: write
-
+permissions: {contents: read, packages: write}
+concurrency: qbee-mirror
 jobs:
-  publish:
-    if: github.repository == 'Miousite/qBittorrent-Enhanced-Edition' && !github.event.deleted
+  mirror:
+    if: github.repository == 'Miousite/qBittorrent-Enhanced-Edition' && github.ref == 'refs/heads/miousite'
     runs-on: ubuntu-24.04
-    env:
-      IMAGE: ghcr.io/miousite/ms-qbee
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          persist-credentials: false
-      - name: Build and verify EE and libtorrent
-        shell: bash
+        with: {persist-credentials: false}
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EE_TAG: ${{ inputs.ee_tag }}
+          LT_VERSION: ${{ inputs.lt_version || '2.1.3' }}
         run: |
-          tag="$IMAGE:${GITHUB_REF_NAME#qbee-}"
+          repo=ghcr.io/miousite/ms-qbee
+          if [[ -z "$EE_TAG" ]]; then
+            EE_TAG=$(gh api repos/c0re100/qBittorrent-Enhanced-Edition/releases/latest --jq 'select(.draft == false and .prerelease == false) | .tag_name')
+          fi
+          ee=${EE_TAG#release-}
+          [[ "$ee" =~ ^[0-9]+(\.[0-9]+){3}$ && "$LT_VERSION" =~ ^2\.1\.[0-9]+$ ]]
+          image="$repo:$ee-lt$LT_VERSION"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if docker buildx imagetools inspect "$image" 2>lookup.err; then
+            echo "Already exists: $image" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          cat lookup.err >&2
+          grep -Fq "$image: not found" lookup.err || grep -Eiq '404 Not Found|manifest[_ ]unknown' lookup.err || exit 1
           docker build --platform linux/amd64 --build-arg JOBS="$(nproc)" \
+            --build-arg EE_TAG="release-$ee" --build-arg LT_VERSION="$LT_VERSION" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$tag" ee
-          docker run --rm --network none "$tag" --version | grep -E ' v5\.3\.1\.10$'
-          docker run --rm --network none --entrypoint sh "$tag" -ec '
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" ee
+          docker run --rm --network none "$image" --version | grep -Fx "qBittorrent v$ee"
+          docker run --rm --network none -e LT_VERSION --entrypoint sh "$image" -ec '
             deps=$(ldd /usr/bin/qbittorrent-nox)
             link=$(echo "$deps" | grep -F "libtorrent-rasterbar.so.2.1 => ")
             set -- $link; test -f "$3"
-            test "$(readlink -f "$3")" = /usr/lib/libtorrent-rasterbar.so.2.1.3'
-          echo "TAG=$tag" >> "$GITHUB_ENV"
-      - name: Push to GHCR
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$TAG" | tee push.log
+            test "$(readlink -f "$3")" = "/usr/lib/libtorrent-rasterbar.so.$LT_VERSION"'
+          docker push "$image" | tee push.log
           digest=$(awk '{for(i=1;i<NF;i++) if($i=="digest:") print $(i+1)}' push.log)
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          echo "$IMAGE@$digest" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "$repo@$digest" | tee -a "$GITHUB_STEP_SUMMARY"
