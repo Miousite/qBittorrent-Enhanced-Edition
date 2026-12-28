@@ -6,7 +6,7 @@ RUN apk add --no-cache ca-certificates tzdata python3 libstdc++ libgcc \
 
 FROM base AS build
 RUN apk add --no-cache build-base cmake boost-dev openssl-dev zlib-dev git \
-    samurai qt6-qttools-dev qt6-qtbase-private-dev qt6-qtbase-dev curl jq pkgconf
+    samurai qt6-qttranslations qt6-qttools-dev qt6-qtbase-private-dev qt6-qtbase-dev curl jq pkgconf
 WORKDIR /src
 ARG JOBS
 RUN case "$JOBS" in ''|*[!0-9]*|0*) echo 'Pass a positive JOBS build argument' >&2; exit 2 ;; esac
@@ -60,6 +60,7 @@ LABEL org.opencontainers.image.title="qBittorrent Enhanced Edition (nox)" \
       org.opencontainers.image.upstream="https://github.com/c0re100/qBittorrent-Enhanced-Edition/tree/${EE_TAG}"
 COPY --from=build /usr/lib/libtorrent-rasterbar.so.${LT_VERSION} /usr/lib/
 COPY --from=build /usr/bin/qbittorrent-nox /usr/bin/
+COPY --from=build /usr/share/qt6/translations/qtbase_zh_CN.qm /usr/share/qt6/translations/
 COPY --from=build /src/notices/ /usr/share/licenses/qbee/
 COPY --from=build /src/build-packages.txt /src/sources.txt /usr/share/miousite/
 COPY --chmod=0644 Dockerfile /usr/share/miousite/Dockerfile
