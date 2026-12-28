@@ -1,0 +1,43 @@
+name: qBee
+on:
+  push:
+    tags: ['qbee-5.3.1.10-lt2.1.3-r[0-9]+']
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    if: github.repository == 'Miousite/qBittorrent-Enhanced-Edition' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    env:
+      IMAGE: ghcr.io/miousite/ms-qbee
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Build and verify EE and libtorrent
+        shell: bash
+        run: |
+          tag="$IMAGE:${GITHUB_REF_NAME#qbee-}"
+          docker build --platform linux/amd64 --build-arg JOBS="$(nproc)" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$tag" ee
+          docker run --rm --network none "$tag" --version | grep -E ' v5\.3\.1\.10$'
+          docker run --rm --network none --entrypoint sh "$tag" -ec '
+            deps=$(ldd /usr/bin/qbittorrent-nox)
+            link=$(echo "$deps" | grep -F "libtorrent-rasterbar.so.2.1 => ")
+            set -- $link; test -f "$3"
+            test "$(readlink -f "$3")" = /usr/lib/libtorrent-rasterbar.so.2.1.3'
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - name: Push to GHCR
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$TAG" | tee push.log
+          digest=$(awk '{for(i=1;i<NF;i++) if($i=="digest:") print $(i+1)}' push.log)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "$IMAGE@$digest" | tee -a "$GITHUB_STEP_SUMMARY"
